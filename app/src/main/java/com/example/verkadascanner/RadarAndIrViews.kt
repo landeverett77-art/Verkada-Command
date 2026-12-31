@@ -44,7 +44,7 @@ object VerkadaCameraDetector {
             // Use the platform trust store. Never accept arbitrary peer certificates.
             Socket().use { raw ->
                 raw.connect(InetSocketAddress(ip, 4100), 900)
-                (javax.net.ssl.SSLSocketFactory.getDefault()
+                ((javax.net.ssl.SSLSocketFactory.getDefault() as javax.net.ssl.SSLSocketFactory)
                     .createSocket(raw, ip, 4100, true) as SSLSocket).use { ssl ->
                     ssl.soTimeout = 1200
                     ssl.startHandshake()
