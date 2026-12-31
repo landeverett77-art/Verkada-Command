@@ -56,6 +56,9 @@ fun VerkadaFieldScannerApp() {
     var selectedTargetId by remember { mutableStateOf<String?>(null) }
     var activeTab by remember { mutableIntStateOf(0) }
     var noteInput by remember { mutableStateOf("") }
+    var editingObservationId by remember { mutableStateOf<String?>(null) }
+    var editingObservationNote by remember { mutableStateOf("") }
+    var pendingDeleteId by remember { mutableStateOf<String?>(null) }
     var customCidrInput by remember { mutableStateOf("") }
     var isScanning by remember { mutableStateOf(false) }
     var geigerEnabled by remember { mutableStateOf(true) }
@@ -353,9 +356,28 @@ fun VerkadaFieldScannerApp() {
 
             CellularBackupAssetCard(
                 onAdd = { asset ->
-                    results[asset.id] = asset
-                    FieldAuditStore.saveDevices(context, results.values)
-                    statusText = "ASSET ADDED • ACC-CEL-LTE-2 saved to field audit"
+                    val panelKey = asset.fieldNote
+                        .lineSequence()
+                        .firstOrNull { it.startsWith("BP52: ") }
+                        ?.removePrefix("BP52: ")
+                        ?.trim()
+                        ?.lowercase()
+                    val duplicate = panelKey?.takeIf { it.isNotBlank() }?.let { key ->
+                        results.values.any { existing ->
+                            existing.source == "Infrastructure • Cellular Backup" &&
+                                existing.fieldNote.lineSequence().any { line ->
+                                    line.startsWith("BP52: ") &&
+                                        line.removePrefix("BP52: ").trim().lowercase() == key
+                                }
+                        }
+                    } == true
+                    if (duplicate) {
+                        statusText = "DUPLICATE • A cellular backup record already exists for this BP52 ID"
+                    } else {
+                        results[asset.id] = asset
+                        FieldAuditStore.saveDevices(context, results.values)
+                        statusText = "ASSET ADDED • ACC-CEL-LTE-2 saved to field audit"
+                    }
                 }
             )
 
@@ -377,9 +399,64 @@ fun VerkadaFieldScannerApp() {
                                 style = MaterialTheme.typography.labelSmall,
                                 color = Color(0xFF42E8FF)
                             )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                TextButton(onClick = {
+                                    editingObservationId = device.id
+                                    editingObservationNote = device.fieldNote
+                                }) { Text("Edit note") }
+                                TextButton(onClick = { pendingDeleteId = device.id }) {
+                                    Text("Delete", color = MaterialTheme.colorScheme.error)
+                                }
+                            }
                         }
                     }
                 }
+            }
+            editingObservationId?.let { id ->
+                AlertDialog(
+                    onDismissRequest = { editingObservationId = null },
+                    title = { Text("Edit observation note") },
+                    text = {
+                        OutlinedTextField(
+                            value = editingObservationNote,
+                            onValueChange = { editingObservationNote = it },
+                            label = { Text("Field note") },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    },
+                    confirmButton = {
+                        TextButton(onClick = {
+                            results[id]?.let { current ->
+                                results[id] = current.copy(fieldNote = editingObservationNote.trim())
+                                FieldAuditStore.saveDevices(context, results.values)
+                                statusText = "OBSERVATION UPDATED"
+                            }
+                            editingObservationId = null
+                        }) { Text("Save") }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { editingObservationId = null }) { Text("Cancel") }
+                    }
+                )
+            }
+            pendingDeleteId?.let { id ->
+                AlertDialog(
+                    onDismissRequest = { pendingDeleteId = null },
+                    title = { Text("Delete observation?") },
+                    text = { Text("This removes the selected observation from this device's field audit. This cannot be undone.") },
+                    confirmButton = {
+                        TextButton(onClick = {
+                            results.remove(id)
+                            FieldAuditStore.saveDevices(context, results.values)
+                            if (selectedTargetId == id) selectedTargetId = null
+                            statusText = "OBSERVATION DELETED"
+                            pendingDeleteId = null
+                        }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { pendingDeleteId = null }) { Text("Cancel") }
+                    }
+                )
             }
             } else {
                 OpticalFinderScreen()
