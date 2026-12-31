@@ -2,7 +2,10 @@ package com.example.verkadascanner
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraManager
 import androidx.camera.core.CameraSelector
+import androidx.camera.camera2.interop.Camera2CameraInfo
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
@@ -40,6 +43,7 @@ fun OpticalFinderScreen() {
     var brightness by remember { mutableFloatStateOf(0f) }
     var contrast by remember { mutableFloatStateOf(0f) }
     var cameraError by remember { mutableStateOf<String?>(null) }
+    var selectedCameraDetails by remember { mutableStateOf("Selecting highest-resolution rear camera…") }
     val executor = remember { Executors.newSingleThreadExecutor() }
 
     DisposableEffect(Unit) {
@@ -112,10 +116,56 @@ fun OpticalFinderScreen() {
                                     image.close()
                                 }
                             }
+                            val cameraManager = viewContext.getSystemService(CameraManager::class.java)
+                            val rearCameraSelector = CameraSelector.Builder()
+                                .requireLensFacing(CameraSelector.LENS_FACING_BACK)
+                                .addCameraFilter { cameraInfos ->
+                                    cameraInfos.sortedByDescending { cameraInfo ->
+                                        try {
+                                            val cameraId = Camera2CameraInfo.from(cameraInfo).cameraId
+                                            val pixelArray = cameraManager
+                                                .getCameraCharacteristics(cameraId)
+                                                .get(CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE)
+                                            if (pixelArray != null) {
+                                                pixelArray.width.toLong() * pixelArray.height.toLong()
+                                            } else 0L
+                                        } catch (_: Exception) {
+                                            0L
+                                        }
+                                    }.take(1)
+                                }
+                                .build()
+                            val selectedInfo = provider.availableCameraInfos
+                                .filter { info ->
+                                    try {
+                                        Camera2CameraInfo.from(info).getCameraCharacteristic(
+                                            CameraCharacteristics.LENS_FACING
+                                        ) == CameraCharacteristics.LENS_FACING_BACK
+                                    } catch (_: Exception) { false }
+                                }
+                                .maxByOrNull { info ->
+                                    try {
+                                        val id = Camera2CameraInfo.from(info).cameraId
+                                        val size = cameraManager.getCameraCharacteristics(id)
+                                            .get(CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE)
+                                        if (size != null) size.width.toLong() * size.height.toLong() else 0L
+                                    } catch (_: Exception) { 0L }
+                                }
+                            selectedCameraDetails = selectedInfo?.let { info ->
+                                try {
+                                    val id = Camera2CameraInfo.from(info).cameraId
+                                    val chars = cameraManager.getCameraCharacteristics(id)
+                                    val size = chars.get(CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE)
+                                    val megapixels = size?.let { (it.width.toLong() * it.height.toLong()) / 1_000_000.0 }
+                                    "Rear camera selected • sensor ${megapixels?.let { String.format(java.util.Locale.US, "%.1f MP", it) } ?: "resolution unavailable"}"
+                                } catch (_: Exception) {
+                                    "Rear main-camera preference active • Android camera selection"
+                                }
+                            } ?: "Rear main-camera preference active • Android logical camera"
                             provider.unbindAll()
                             provider.bindToLifecycle(
                                 lifecycleOwner,
-                                CameraSelector.DEFAULT_BACK_CAMERA,
+                                rearCameraSelector,
                                 preview,
                                 analysis
                             )
