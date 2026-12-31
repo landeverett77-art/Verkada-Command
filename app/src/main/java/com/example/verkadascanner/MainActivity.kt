@@ -52,6 +52,7 @@ fun VerkadaFieldScannerApp() {
 
     val results = remember { mutableStateMapOf<String, DiscoveredDevice>() }
     var selectedTargetId by remember { mutableStateOf<String?>(null) }
+    var activeTab by remember { mutableIntStateOf(0) }
     var noteInput by remember { mutableStateOf("") }
     var customCidrInput by remember { mutableStateOf("") }
     var isScanning by remember { mutableStateOf(false) }
@@ -216,6 +217,11 @@ fun VerkadaFieldScannerApp() {
         if (grants.values.all { it }) beginWalkthroughSweep()
         else statusText = "Bluetooth permission denied • Radar sweep not started"
     }
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (!granted) statusText = "Camera permission denied • Optical finder unavailable"
+    }
 
     LaunchedEffect(Unit) {
         FieldAuditStore.loadDevices(context).forEach { results[it.id] = it }
@@ -248,6 +254,17 @@ fun VerkadaFieldScannerApp() {
                 progress = { sweepProgress }, modifier = Modifier.fillMaxWidth()
             )
 
+            TabRow(selectedTabIndex = activeTab) {
+                Tab(selected = activeTab == 0, onClick = { activeTab = 0 }, text = { Text("Radar Sweep") })
+                Tab(selected = activeTab == 1, onClick = {
+                    activeTab = 1
+                    if (context.checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+                        cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                    }
+                }, text = { Text("Optical Finder") })
+            }
+
+            if (activeTab == 0) {
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 OutlinedTextField(
                     value = customCidrInput,
@@ -356,6 +373,9 @@ fun VerkadaFieldScannerApp() {
                         }
                     }
                 }
+            }
+            } else {
+                OpticalFinderScreen()
             }
         }
     }
