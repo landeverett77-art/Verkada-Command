@@ -160,7 +160,7 @@ fun OpticalFinderScreen() {
                                     val apertures = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_APERTURES)
                                         ?.joinToString { String.format(java.util.Locale.US, "f/%.1f", it) }
                                         ?: "not reported"
-                                    val focalLengths = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE焦_LENGTHS)
+                                    val focalLengths = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)
                                     val sensitivity = chars.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE)
                                     val exposure = chars.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE)
                                     val stabilization = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION)
