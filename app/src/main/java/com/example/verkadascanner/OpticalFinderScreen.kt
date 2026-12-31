@@ -180,6 +180,7 @@ fun OpticalFinderScreen() {
             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text("Frame brightness: ${brightness.toInt()}/255")
                 Text("Frame contrast range: ${contrast.toInt()}/255")
+                Text(selectedCameraDetails, style = MaterialTheme.typography.bodySmall)
                 Text(
                     cameraError ?: "Live optical statistics • no IR wavelength identification",
                     style = MaterialTheme.typography.bodySmall
