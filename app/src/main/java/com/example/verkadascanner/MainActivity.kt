@@ -20,6 +20,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
@@ -37,7 +39,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         setContent {
             MaterialTheme(colorScheme = darkColorScheme()) {
-                Surface(Modifier.fillMaxSize()) { VerkadaFieldScannerApp() }
+                Surface(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) { VerkadaFieldScannerApp() }
             }
         }
     }
@@ -246,7 +248,7 @@ fun VerkadaFieldScannerApp() {
         }
     ) { padding ->
         Column(
-            modifier = Modifier.padding(padding).fillMaxSize().padding(horizontal = 12.dp),
+            modifier = Modifier.padding(padding).fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 12.dp),
             verticalArrangement = Arrangement.spacedBy(7.dp)
         ) {
             Text(statusText, style = MaterialTheme.typography.bodySmall, color = Color(0xFF94CBE8))
@@ -359,14 +361,11 @@ fun VerkadaFieldScannerApp() {
 
             Text("OBSERVATIONS • ${results.size}", style = MaterialTheme.typography.labelLarge,
                 color = Color(0xFF42E8FF))
-            LazyColumn(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(5.dp)
-            ) {
-                items(results.values.sortedWith(
+            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                results.values.sortedWith(
                     compareBy<DiscoveredDevice> { if (it.source == "BLE Proximity") 0 else 1 }
                         .thenBy { it.sortMetric }
-                ), key = { it.id }) { device ->
+                ).forEach { device ->
                     Card(Modifier.fillMaxWidth()) {
                         Column(Modifier.padding(9.dp)) {
                             Text("${device.label} • ${device.source}",
