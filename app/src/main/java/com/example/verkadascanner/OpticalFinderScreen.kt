@@ -157,7 +157,23 @@ fun OpticalFinderScreen() {
                                     val chars = cameraManager.getCameraCharacteristics(id)
                                     val size = chars.get(CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE)
                                     val megapixels = size?.let { (it.width.toLong() * it.height.toLong()) / 1_000_000.0 }
-                                    "Rear camera selected • sensor ${megapixels?.let { String.format(java.util.Locale.US, "%.1f MP", it) } ?: "resolution unavailable"}"
+                                    val apertures = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_APERTURES)
+                                        ?.joinToString { String.format(java.util.Locale.US, "f/%.1f", it) }
+                                        ?: "not reported"
+                                    val focalLengths = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE焦_LENGTHS)
+                                    val sensitivity = chars.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE)
+                                    val exposure = chars.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE)
+                                    val stabilization = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION)
+                                        ?.contains(CameraCharacteristics.LENS_OPTICAL_STABILIZATION_MODE_ON) == true
+                                    buildString {
+                                        append("Rear camera • ")
+                                        append(megapixels?.let { String.format(java.util.Locale.US, "%.1f MP", it) } ?: "resolution unavailable")
+                                        append("\nAperture: ").append(apertures)
+                                        append("\nFocal length: ").append(focalLengths?.joinToString { String.format(java.util.Locale.US, "%.1f mm", it) } ?: "not reported")
+                                        append("\nISO range: ").append(sensitivity?.let { "${it.lower}–${it.upper}" } ?: "not reported")
+                                        append("\nExposure range: ").append(exposure?.let { "${it.lower / 1_000_000}–${it.upper / 1_000_000} ms" } ?: "not reported")
+                                        append("\nOptical stabilization: ").append(if (stabilization) "supported" else "not reported")
+                                    }
                                 } catch (_: Exception) {
                                     "Rear main-camera preference active • Android camera selection"
                                 }
