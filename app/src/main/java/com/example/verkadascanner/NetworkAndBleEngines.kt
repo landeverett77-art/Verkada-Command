@@ -26,91 +26,152 @@ object FieldAuditStore {
     private const val PREFS_NAME = "verkada_field_audit_prefs"
     private const val KEY_DEVICES = "saved_devices_json"
 
+    /** Accepts only bounded IPv4 /22 through /30 ranges; never silently narrows a CIDR. */
     fun parseCidrToHosts(cidrInput: String): Pair<String, List<String>>? {
         val parts = cidrInput.trim().split("/")
         if (parts.size != 2) return null
-        val bytes = parts[0].split(".").map { it.toIntOrNull() ?: return null }
-        if (bytes.size != 4 || bytes.any { it !in 0..255 }) return null
+        val octets = parts[0].split(".").map { it.toIntOrNull() ?: return null }
+        if (octets.size != 4 || octets.any { it !in 0..255 }) return null
+        val prefix = parts[1].toIntOrNull()?.takeIf { it in 22..30 } ?: return null
 
-        val prefix = parts[1].toIntOrNull()?.coerceIn(22, 30) ?: return null
-        val ipInt = (bytes[0] shl 24) or (bytes[1] shl 16) or (bytes[2] shl 8) or bytes[3]
-        val mask = -1 shl (32 - prefix)
-        val net = ipInt and mask
-        val bcast = net or mask.inv()
+        val ip = octets.fold(0L) { acc, octet -> (acc shl 8) or octet.toLong() }
+        val mask = (0xFFFF_FFFFL shl (32 - prefix)) and 0xFFFF_FFFFL
+        val network = ip and mask
+        val broadcast = network or (mask xor 0xFFFF_FFFFL)
+        val hostCount = broadcast - network - 1L
+        if (hostCount !in 2L..1022L) return null
 
-        val hosts = ArrayList<String>((bcast - net).coerceAtLeast(0))
-        for (addr in (net + 1) until bcast) {
-            hosts.add("${(addr ushr 24) and 0xFF}.${(addr ushr 16) and 0xFF}.${(addr ushr 8) and 0xFF}.${addr and 0xFF}")
+        fun ipv4(value: Long): String = listOf(
+            (value ushr 24) and 255L,
+            (value ushr 16) and 255L,
+            (value ushr 8) and 255L,
+            value and 255L
+        ).joinToString(".")
+
+        val hosts = ArrayList<String>(hostCount.toInt())
+        var address = network + 1L
+        while (address < broadcast) {
+            hosts += ipv4(address)
+            address++
         }
-        val normCidr = "${(net ushr 24) and 0xFF}.${(net ushr 16) and 0xFF}.${(net ushr 8) and 0xFF}.${net and 0xFF}/$prefix"
-        return normCidr to hosts
+        return "${ipv4(network)}/$prefix" to hosts
     }
 
     fun saveDevices(context: Context, devices: Collection<DiscoveredDevice>) {
-        val arr = JSONArray()
-        devices.forEach { d ->
-            arr.put(JSONObject().apply {
-                put("id", d.id)
-                put("source", d.source)
-                put("label", d.label)
-                put("detail", d.detail)
-                put("sortMetric", d.sortMetric)
-                put("lastSeenMs", d.lastSeenMs)
-                put("fieldNote", d.fieldNote)
+        val array = JSONArray()
+        devices.forEach { device ->
+            array.put(JSONObject().apply {
+                put("id", device.id)
+                put("source", device.source)
+                put("label", device.label)
+                put("detail", device.detail)
+                put("sortMetric", device.sortMetric.takeIf { it.isFinite() } ?: 0.0)
+                put("rawRssi", device.rawRssi ?: JSONObject.NULL)
+                put("lastSeenMs", device.lastSeenMs)
+                put("fieldNote", device.fieldNote)
             })
         }
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .edit().putString(KEY_DEVICES, arr.toString()).apply()
+        context.applicationContext
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_DEVICES, array.toString())
+            .apply()
     }
 
+    /** A damaged row is skipped without losing the other cached observations. */
     fun loadDevices(context: Context): List<DiscoveredDevice> {
-        val raw = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val raw = context.applicationContext
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .getString(KEY_DEVICES, null) ?: return emptyList()
-        return try {
-            val arr = JSONArray(raw)
-            (0 until arr.length()).map { i ->
-                val o = arr.getJSONObject(i)
-                DiscoveredDevice(
-                    id = o.getString("id"),
-                    source = o.getString("source"),
-                    label = o.getString("label"),
-                    detail = o.getString("detail"),
-                    sortMetric = o.getDouble("sortMetric"),
-                    lastSeenMs = o.optLong("lastSeenMs", System.currentTimeMillis()),
-                    fieldNote = o.optString("fieldNote", "")
-                )
+
+        val array = try { JSONArray(raw) } catch (_: Exception) { return emptyList() }
+        return buildList {
+            for (index in 0 until array.length()) {
+                val item = try { array.optJSONObject(index) ?: continue } catch (_: Exception) { continue }
+                try {
+                    val id = item.getString("id")
+                    val source = item.getString("source")
+                    val metric = item.optDouble("sortMetric", 0.0)
+                    if (!metric.isFinite()) continue
+                    add(
+                        DiscoveredDevice(
+                            id = id,
+                            source = source,
+                            label = item.optString("label", "Unknown observation"),
+                            detail = item.optString("detail", ""),
+                            sortMetric = metric,
+                            rawRssi = if (item.isNull("rawRssi")) null else item.optInt("rawRssi"),
+                            lastSeenMs = item.optLong("lastSeenMs", System.currentTimeMillis()),
+                            fieldNote = item.optString("fieldNote", "")
+                        )
+                    )
+                } catch (_: Exception) {
+                    // Ignore only this malformed entry.
+                }
             }
-        } catch (_: Exception) {
-            emptyList()
         }
     }
 
     fun clearAll(context: Context) {
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit().remove(KEY_DEVICES).apply()
+        context.applicationContext
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .remove(KEY_DEVICES)
+            .apply()
     }
 }
 
 object ScanReportExporter {
+    private fun csv(value: String): String = "\"" + value.replace("\"", "\"\"")
+        .replace("\r", " ").replace("\n", " ") + "\""
+
     fun exportToDownloadsCsv(context: Context, devices: List<DiscoveredDevice>): String? {
         val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-        val fileName = "verkada_camera_scan_$timestamp.csv"
-        val csv = buildString {
-            appendLine("id,source,label,detail,estimated_meters,field_note")
-            devices.forEach { d ->
-                appendLine("\"${d.id}\",\"${d.source}\",\"${d.label}\",\"${d.detail}\",${"%.2f".format(d.sortMetric)},\"${d.fieldNote}\"")
+        val fileName = "verkada_radar_sweep_$timestamp.csv"
+        val csvText = buildString {
+            appendLine("id,source,label,detail,estimated_meters,rssi_dbm,last_seen_utc,field_note")
+            devices.sortedBy { it.id }.forEach { device ->
+                val estimatedMeters = if (device.source == "BLE Proximity" && device.sortMetric.isFinite()) {
+                    String.format(Locale.US, "%.2f", device.sortMetric)
+                } else ""
+                val lastSeen = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US)
+                    .format(Date(device.lastSeenMs))
+                appendLine(
+                    listOf(
+                        csv(device.id),
+                        csv(device.source),
+                        csv(device.label),
+                        csv(device.detail),
+                        estimatedMeters,
+                        device.rawRssi?.toString() ?: "",
+                        csv(lastSeen),
+                        csv(device.fieldNote)
+                    ).joinToString(",")
+                )
             }
         }
+
         return try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                val values = ContentValues().apply {
-                    put(MediaStore.Downloads.DISPLAY_NAME, fileName)
-                    put(MediaStore.Downloads.MIME_TYPE, "text/csv")
-                    put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
-                }
-                val uri = context.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return null
-                context.contentResolver.openOutputStream(uri)?.use { it.write(csv.toByteArray(Charsets.UTF_8)) }
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
+            val values = ContentValues().apply {
+                put(MediaStore.Downloads.DISPLAY_NAME, fileName)
+                put(MediaStore.Downloads.MIME_TYPE, "text/csv")
+                put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+                put(MediaStore.Downloads.IS_PENDING, 1)
+            }
+            val resolver = context.contentResolver
+            val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return null
+            try {
+                resolver.openOutputStream(uri, "w")?.use {
+                    it.write(csvText.toByteArray(Charsets.UTF_8))
+                } ?: throw IllegalStateException("Unable to open CSV output")
+                val ready = ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }
+                resolver.update(uri, ready, null, null)
                 "Downloads/$fileName"
-            } else null
+            } catch (error: Exception) {
+                resolver.delete(uri, null, null)
+                throw error
+            }
         } catch (_: Exception) {
             null
         }
