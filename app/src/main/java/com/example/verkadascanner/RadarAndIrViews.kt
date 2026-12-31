@@ -4,6 +4,7 @@ import android.content.Context
 import android.media.AudioManager
 import android.media.ToneGenerator
 import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.VibrationEffect
 import android.os.Vibrator
@@ -76,23 +77,33 @@ object VerkadaCameraDetector {
 object SubnetSweepEngine {
     fun getActiveSubnetHosts(context: Context): Pair<String, List<String>>? {
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-        val linkProps = cm.getLinkProperties(cm.activeNetwork ?: return null) ?: return null
-        val v4Link = linkProps.linkAddresses.firstOrNull { it.address is Inet4Address } ?: return null
-        val ipBytes = v4Link.address.address
-        val effectivePrefix = v4Link.prefixLength.coerceIn(22, 30)
+        val network = cm.activeNetwork ?: return null
+        val capabilities = cm.getNetworkCapabilities(network) ?: return null
+        if (!capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) return null
+        val linkProps = cm.getLinkProperties(network) ?: return null
+        val link = linkProps.linkAddresses.firstOrNull { it.address is Inet4Address } ?: return null
+        val bytes = link.address.address
+        val prefix = link.prefixLength.takeIf { it in 22..30 } ?: return null
 
-        val ipInt = ((ipBytes[0].toInt() and 0xFF) shl 24) or ((ipBytes[1].toInt() and 0xFF) shl 16) or
-                ((ipBytes[2].toInt() and 0xFF) shl 8) or (ipBytes[3].toInt() and 0xFF)
-        val mask = -1 shl (32 - effectivePrefix)
-        val net = ipInt and mask
-        val bcast = net or mask.inv()
+        val ip = bytes.fold(0L) { acc, byte -> (acc shl 8) or (byte.toInt() and 0xFF).toLong() }
+        val mask = (0xFFFF_FFFFL shl (32 - prefix)) and 0xFFFF_FFFFL
+        val networkAddress = ip and mask
+        val broadcast = networkAddress or (mask xor 0xFFFF_FFFFL)
 
-        val hosts = mutableListOf<String>()
-        for (addr in (net + 1) until bcast) {
-            if (addr != ipInt) hosts.add("${(addr ushr 24) and 0xFF}.${(addr ushr 16) and 0xFF}.${(addr ushr 8) and 0xFF}.${addr and 0xFF}")
+        fun format(value: Long) = listOf(
+            (value ushr 24) and 255L,
+            (value ushr 16) and 255L,
+            (value ushr 8) and 255L,
+            value and 255L
+        ).joinToString(".")
+
+        val hosts = ArrayList<String>()
+        var address = networkAddress + 1
+        while (address < broadcast) {
+            if (address != ip) hosts += format(address)
+            address++
         }
-        val cidr = "${(net ushr 24) and 0xFF}.${(net ushr 16) and 0xFF}.${(net ushr 8) and 0xFF}.${net and 0xFF}/$effectivePrefix"
-        return cidr to hosts
+        return "${format(networkAddress)}/$prefix" to hosts
     }
 
     suspend fun sweepHosts(
@@ -100,22 +111,33 @@ object SubnetSweepEngine {
         onProgress: (Int, Int) -> Unit,
         onCameraFound: (VerkadaCameraDetector.CameraScanResult) -> Unit
     ) = coroutineScope {
-        val semaphore = Semaphore(48)
-        var completed = 0
         val total = hosts.size
-        hosts.map { ip ->
-            async(Dispatchers.IO) {
-                semaphore.withPermit {
-                    VerkadaCameraDetector.probeCameraOnIp(ip)?.let { found ->
-                        withContext(Dispatchers.Main) { onCameraFound(found) }
+        if (total == 0) {
+            withContext(Dispatchers.Main) { onProgress(0, 0) }
+            return@coroutineScope
+        }
+
+        val queue = kotlinx.coroutines.channels.Channel<String>(capacity = hosts.size)
+        hosts.forEach { queue.send(it) }
+        queue.close()
+        val completed = java.util.concurrent.atomic.AtomicInteger(0)
+        val workerCount = minOf(32, hosts.size)
+
+        List(workerCount) {
+            launch(Dispatchers.IO) {
+                for (ip in queue) {
+                    ensureActive()
+                    val found = VerkadaCameraDetector.probeCameraOnIp(ip)
+                    if (found != null) withContext(Dispatchers.Main.immediate) {
+                        onCameraFound(found)
                     }
-                    completed++
-                    if (completed % 16 == 0 || completed == total) {
-                        withContext(Dispatchers.Main) { onProgress(completed, total) }
+                    val done = completed.incrementAndGet()
+                    if (done % 8 == 0 || done == total) {
+                        withContext(Dispatchers.Main.immediate) { onProgress(done, total) }
                     }
                 }
             }
-        }.awaitAll()
+        }.joinAll()
     }
 }
 
