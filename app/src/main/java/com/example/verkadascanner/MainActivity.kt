@@ -349,6 +349,14 @@ fun VerkadaFieldScannerApp() {
                 }
             }
 
+            CellularBackupAssetCard(
+                onAdd = { asset ->
+                    results[asset.id] = asset
+                    FieldAuditStore.saveDevices(context, results.values)
+                    statusText = "ASSET ADDED • ACC-CEL-LTE-2 saved to field audit"
+                }
+            )
+
             Text("OBSERVATIONS • ${results.size}", style = MaterialTheme.typography.labelLarge,
                 color = Color(0xFF42E8FF))
             LazyColumn(
